@@ -10,7 +10,7 @@ import * as V5 from "./v5_timeline.js";
 import * as V6 from "./v6_detail.js";
 
 const VIEWS = [V1, V2, V3, V4, V5, V6];
-state.lang = initialLang(); // before the first render (no publish needed)
+state.lang = initialLang();
 
 // ---------- tooltip ----------
 const tipEl = document.getElementById("tooltip");
@@ -130,7 +130,7 @@ function syncControls() {
   }
 }
 
-// ---------- guided questions Q1–Q4: settings applied when a question is chosen (demo narrative) ----------
+// ---------- guided questions Q1–Q4 ----------
 const NOFIX = () => ({ fleet: null, m: { 1: null, 2: null, 3: null } });
 const GUIDE = {
   1: { feature: "Tsp_mean", norm: "early", vbThr: 140, cRange: null, brushed: null, tool: 4, fix: { mode: "fleet", ...NOFIX() } },
@@ -139,9 +139,8 @@ const GUIDE = {
   4: { feature: "Tsp_mean", norm: "early", tool: 1, runIdx: null, brushed: null, showDyn: true,
        fix: { mode: "signal", ...NOFIX() }, alarm: { cal: "other", level: 1.25, persist: 1 } },
 };
-// compromise layout: main views per question; every other view (except the V2 scoreboard) becomes a linked thumbnail
 const LAYOUT = { 1: ["v1"], 2: ["v3", "v4"], 3: ["v4", "v5"], 4: ["v5", "v6"], all: ["v1", "v3", "v4", "v5", "v6"] };
-const OPENS = { v1: "1", v3: "2", v4: "2", v5: "4", v6: "4" }; // clicking a thumbnail opens the question that uses it
+const OPENS = { v1: "1", v3: "2", v4: "2", v5: "4", v6: "4" };
 const SLOTS = ["v1", "v3", "v4", "v5", "v6"];
 let step = "1";
 
@@ -169,8 +168,8 @@ function selectStep(s, withPatch = true) {
   step = s;
   headerText();
   applyLayout();
-  if (withPatch && GUIDE[s]) set(GUIDE[s]); // re-renders the views through the subscription
-  VIEWS.forEach((v) => v.update(null)); // widths changed with the layout
+  if (withPatch && GUIDE[s]) set(GUIDE[s]);
+  VIEWS.forEach((v) => v.update(null));
   renderConclusion();
   measureBar();
   scrollTo({ top: 0, behavior: "smooth" });
@@ -183,7 +182,7 @@ SLOTS.forEach((v) => document.getElementById(`slot-${v}`).addEventListener("clic
 // ---------- language ----------
 document.querySelectorAll(".lang button").forEach((b) => (b.onclick = () => { rememberLang(b.dataset.lang); set({ lang: b.dataset.lang }); }));
 
-// ---------- ⓘ popovers: long explanations are hidden next to the panel title (click / tap to open) ----------
+// ---------- ⓘ popovers ----------
 document.querySelectorAll(".info").forEach((btn) => {
   const body = document.getElementById(btn.getAttribute("aria-controls"));
   btn.onclick = (ev) => {
@@ -201,9 +200,210 @@ document.addEventListener("click", (ev) => {
   document.querySelectorAll(".info").forEach((b) => b.setAttribute("aria-expanded", "false"));
 });
 
-// sticky header height -> CSS variable, so the sticky columns sit below it
 function measureBar() {
   document.documentElement.style.setProperty("--bar-h", `${document.getElementById("bar").offsetHeight}px`);
+}
+
+// ==========================================================================
+// 滿版開場動畫首頁（6 幕逐句敘事 + 結束後徹底消失 + 點 Q# 絕不跳回）
+// ==========================================================================
+const WL_STORY_SCENES = [
+  {
+    duration: 2800,
+    cuts: 1400,
+    wearColor: "#f59e0b",
+    blockMicro: false,
+    blockDyno: false,
+    decideText: "Fixed Time",
+    ready: false,
+    en: "In production, cutting tools wear with use and wear affects part quality, so plants usually replace tools after a fixed time.",
+    zh: "生產中刀具會隨使用磨耗並影響工件品質，因此工廠通常採固定時間換刀。"
+  },
+  {
+    duration: 2600,
+    cuts: 2600,
+    wearColor: "#ef4444",
+    blockMicro: true,
+    blockDyno: false,
+    decideText: "Stop Line?",
+    ready: false,
+    en: "Measuring the actual wear means stopping the machine and using a microscope;",
+    zh: "量測實際磨耗需要停機並使用顯微鏡；"
+  },
+  {
+    duration: 2800,
+    cuts: 3800,
+    wearColor: "#ef4444",
+    blockMicro: true,
+    blockDyno: true,
+    decideText: "No Dyno",
+    ready: false,
+    en: "measuring cutting force needs an expensive dynamometer. Neither is installed on a normal production line.",
+    zh: "量測切削力則需要昂貴測力計，兩者皆未裝設於一般產線上。"
+  },
+  {
+    duration: 3400,
+    cuts: 5100,
+    wearColor: "#ef4444",
+    blockMicro: true,
+    blockDyno: true,
+    decideText: "Trial Run",
+    ready: false,
+    en: "WearLens is for process engineers who introduce tool monitoring on several machines. Before deployment they run trials: tools are worn out on each machine, wear is measured with a microscope, and machine signals are recorded.",
+    zh: "WearLens 面向多機台導入刀具監測的製程工程師：事前先試切至磨耗、量測顯微鏡磨耗並記錄機台訊號。"
+  },
+  {
+    duration: 2600,
+    cuts: 6418,
+    wearColor: "#dc2626",
+    blockMicro: true,
+    blockDyno: true,
+    decideText: "6,418 Cuts",
+    ready: false,
+    en: "We use such an open trial dataset: three machines, nine end mills and 6,418 cuts.",
+    zh: "本系統採用開放試切資料集：3 台機台、9 支端銑刀與 6,418 次切削。"
+  },
+  {
+    duration: 3400,
+    cuts: 6418,
+    wearColor: "#dc2626",
+    blockMicro: true,
+    blockDyno: true,
+    decideText: "Replace ✓",
+    ready: true,
+    en: "Our question: without a dynamometer, can the signals the machine already records tell when to replace the tool? The four tabs break this question into four steps.",
+    zh: "核心問題：沒有測力計，機台既有訊號能否判斷換刀時機？四個分頁將此拆解為四個步驟。"
+  }
+];
+
+let splashController = null;
+
+function initWearLensSplash() {
+  const splash = document.getElementById("wl-splash");
+  const app = document.getElementById("wl-app");
+  const stage = document.getElementById("wl-splash-stage");
+  const enterBtn = document.getElementById("wl-enter-btn");
+  const langBtn = document.getElementById("wl-splash-lang");
+  const narrationEl = document.getElementById("wl-narration");
+  const cutNumEl = document.getElementById("wl-cut-num");
+  const wearEdgeEl = document.getElementById("wl-wear-edge");
+  const boxMicroEl = document.getElementById("wl-box-micro");
+  const boxDynoEl = document.getElementById("wl-box-dyno");
+  const decideEl = document.getElementById("wl-decision-label");
+  const dots = Array.from(document.querySelectorAll("#wl-scene-dots span"));
+
+  if (!splash) return null;
+
+  let counterRaf = null;
+  let currentDisplayedCuts = 0;
+  let sceneIdx = 0;
+  let finishedOnce = false;
+
+  const animateCutsTo = (targetCuts, durationMs = 550) => {
+    if (!cutNumEl) return;
+    if (counterRaf) cancelAnimationFrame(counterRaf);
+    const startVal = currentDisplayedCuts;
+    const startTime = performance.now();
+    const tick = (now) => {
+      const t = Math.min((now - startTime) / durationMs, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const val = Math.round(startVal + (targetCuts - startVal) * ease);
+      currentDisplayedCuts = val;
+      cutNumEl.textContent = val.toLocaleString();
+      if (t < 1) counterRaf = requestAnimationFrame(tick);
+    };
+    counterRaf = requestAnimationFrame(tick);
+  };
+
+  const renderScene = (idx) => {
+    sceneIdx = Math.max(0, Math.min(idx, WL_STORY_SCENES.length - 1));
+    const sc = WL_STORY_SCENES[sceneIdx];
+    if (narrationEl) narrationEl.textContent = sc[state.lang] || sc.en;
+    animateCutsTo(sc.cuts, 550);
+    if (wearEdgeEl) wearEdgeEl.setAttribute("fill", sc.wearColor);
+    boxMicroEl?.classList.toggle("is-blocked", sc.blockMicro);
+    boxDynoEl?.classList.toggle("is-blocked", sc.blockDyno);
+    if (decideEl) {
+      decideEl.textContent = sc.decideText;
+      decideEl.classList.toggle("is-ready", sc.ready);
+    }
+    dots.forEach((d, i) => d.classList.toggle("active", i === sceneIdx));
+  };
+
+  // 漸進式進入儀表板
+  const dismissSplash = (instant = false) => {
+    if (finishedOnce) return;
+    finishedOnce = true;
+    if (counterRaf) cancelAnimationFrame(counterRaf);
+
+    if (instant) {
+      splash.classList.add("is-dismissed");
+      app?.classList.add("is-entered");
+      window.scrollTo(0, 0);
+      measureBar();
+      VIEWS.forEach((v) => v.update(null));
+      return;
+    }
+
+    // 1. 首頁淡出上浮，同時儀表板漸進浮現
+    splash.classList.add("is-leaving");
+    requestAnimationFrame(() => {
+      app?.classList.add("is-entered");
+      window.scrollTo(0, 0);
+      measureBar();
+      VIEWS.forEach((v) => v.update(null));
+    });
+
+    // 2. 過渡動畫完成後徹底隱藏首頁
+    setTimeout(() => {
+      splash.classList.add("is-dismissed");
+    }, 980);
+  };
+
+  // 點擊上方橫條 --- 直接跳至該幕
+  dots.forEach((dot, i) => {
+    dot.addEventListener("click", (e) => {
+      e.stopPropagation();
+      renderScene(i);
+    });
+  });
+
+  // 點擊中央舞台區域前進到下一幕（到最後一幕後停住，等按進入儀表板）
+  stage?.addEventListener("click", () => {
+    if (sceneIdx < WL_STORY_SCENES.length - 1) {
+      renderScene(sceneIdx + 1);
+    }
+  });
+
+  // 點擊「進入儀表板 Enter →」觸發漸進式進入
+  enterBtn?.addEventListener("click", () => dismissSplash(false));
+
+  // 首頁中/英切換
+  langBtn?.addEventListener("click", () => {
+    const next = state.lang === "zh" ? "en" : "zh";
+    rememberLang(next);
+    set({ lang: next });
+  });
+
+  // 關鍵防呆：進入儀表板後，點擊任何 Q# / Tab 強制維持首頁隱藏，絕不跳回
+  document.addEventListener("click", (e) => {
+    if (finishedOnce && e.target.closest(".tab, [data-step]")) {
+      splash.classList.add("is-dismissed");
+      app?.classList.add("is-entered");
+    }
+  });
+
+  if (new URLSearchParams(location.search).has("step")) {
+    dismissSplash(true);
+  } else {
+    renderScene(0);
+  }
+
+  return {
+    refreshLang: () => {
+      if (!finishedOnce) renderScene(sceneIdx);
+    }
+  };
 }
 
 // ---------- wire up ----------
@@ -213,12 +413,16 @@ fillLegend();
 const qs = new URLSearchParams(location.search).get("step");
 step = ["1", "2", "3", "4", "all"].includes(qs) ? qs : "1";
 headerText();
-applyLayout(); // place the slots before the first render so each view gets its final width
+applyLayout();
 derive();
 VIEWS.forEach((v) => v.init(ctx));
 syncControls();
 renderConclusion();
 measureBar();
+
+// 啟動滿版開場動畫首頁
+splashController = initWearLensSplash();
+
 on((keys) => {
   if (keys.has("lang")) {
     applyStatic();
@@ -229,6 +433,7 @@ on((keys) => {
     VIEWS.forEach((v) => v.update(null));
     renderConclusion();
     measureBar();
+    splashController?.refreshLang();
     return;
   }
   if (keys.has("showDyn")) fillFeatureSelect();
@@ -237,6 +442,6 @@ on((keys) => {
   VIEWS.forEach((v) => v.update(keys));
   renderConclusion();
 });
-if (GUIDE[qs]) selectStep(qs); // an explicit ?step=1..4 also applies that question's settings (used for report figures)
+if (GUIDE[qs]) selectStep(qs);
 let rt;
 addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { measureBar(); VIEWS.forEach((v) => v.update(null)); }, 200); });
