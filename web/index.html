@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WearLens</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="lib/d3.v7.9.0.min.js"></script>
+</head>
+<body>
+<!-- 滿版開場動畫首頁：點擊上方橫條 --- 或中央卡片切換幕次，點擊「進入儀表板」漸進式進入 -->
+<section id="wl-splash" class="wl-splash" aria-label="WearLens Intro">
+  <div class="wl-splash-top">
+    <span class="wl-logo">WearLens</span>
+    <div class="wl-splash-controls">
+      <button id="wl-splash-lang" type="button" class="wl-btn-sub">中 / EN</button>
+      <button id="wl-enter-btn" type="button" class="wl-btn-main">進入儀表板 Enter →</button>
+    </div>
+  </div>
+
+  <div class="wl-splash-center" id="wl-splash-stage" title="點擊切換下一幕 / Click to advance">
+    <!-- 6 幕敘事進度橫條（點擊任一橫條切換該幕） -->
+    <div class="wl-scene-dots" id="wl-scene-dots" role="tablist" aria-label="Story steps">
+      <span class="active" data-idx="0"></span>
+      <span data-idx="1"></span>
+      <span data-idx="2"></span>
+      <span data-idx="3"></span>
+      <span data-idx="4"></span>
+      <span data-idx="5"></span>
+    </div>
+
+    <!-- 物理機制與產線痛點 SVG 舞台 -->
+    <svg id="wl-stage-svg" viewBox="0 0 960 250" width="100%" height="auto" role="img">
+      <!-- 區塊 A：端銑刀切削與磨耗 -->
+      <rect x="24" y="18" width="270" height="214" rx="14" class="wl-panel" />
+      <text x="42" y="46" class="wl-panel-title">Cutting &amp; Tool Wear</text>
+      <rect x="82" y="158" width="154" height="24" rx="4" fill="#cbd5e1" />
+      <g id="wl-mill-head" class="wl-mill-anim">
+        <rect x="145" y="72" width="28" height="86" rx="3" fill="#475569" />
+        <path d="M145 86 L173 101 M145 109 L173 124 M145 132 L173 147" stroke="#94a3b8" stroke-width="2.5" />
+        <path id="wl-wear-edge" d="M145 147 L173 147 L171 158 L147 158 Z" fill="#f59e0b" />
+      </g>
+      <circle cx="140" cy="156" r="2.5" class="wl-chip wl-chip-l" />
+      <circle cx="178" cy="155" r="2" class="wl-chip wl-chip-r" />
+      <text x="159" y="210" text-anchor="middle" class="wl-stat-num">
+        <tspan id="wl-cut-num">1,400</tspan> / 6,418 cuts · 3M · 9E
+      </text>
+
+      <!-- 連接箭頭 1 -> 2 -->
+      <path d="M298 125 L314 125" class="wl-flow-line" />
+
+      <!-- 區塊 B：產線限制（顯微鏡停機 vs 測力計昂貴未裝） -->
+      <rect x="318" y="18" width="304" height="214" rx="14" class="wl-panel" />
+      <text x="336" y="46" class="wl-panel-title">Normal Production Line</text>
+
+      <g id="wl-box-micro" class="wl-limitation">
+        <rect x="336" y="64" width="268" height="66" rx="8" class="wl-card" />
+        <text x="352" y="90" class="wl-card-h">Microscope Wear Check</text>
+        <text x="352" y="112" class="wl-card-p">Requires stopping machine</text>
+        <text x="588" y="98" text-anchor="end" class="wl-x-mark">✕</text>
+      </g>
+
+      <g id="wl-box-dyno" class="wl-limitation">
+        <rect x="336" y="144" width="268" height="66" rx="8" class="wl-card" />
+        <text x="352" y="170" class="wl-card-h">Cutting Force Dynamometer</text>
+        <text x="352" y="192" class="wl-card-p">Expensive; not installed on line</text>
+        <text x="588" y="178" text-anchor="end" class="wl-x-mark">✕</text>
+      </g>
+
+      <!-- 連接箭頭 2 -> 3 -->
+      <path d="M626 125 L642 125" class="wl-flow-line" />
+
+      <!-- 區塊 C：Trial 數據與無測力計決策 -->
+      <rect x="646" y="18" width="290" height="214" rx="14" class="wl-panel wl-panel-focus" />
+      <text x="664" y="46" class="wl-panel-title wl-focus-t">Recorded Signals → Replacement</text>
+
+      <!-- 現有機台訊號波形 -->
+      <path id="wl-sig-path" class="wl-wave-anim" d="M664 112 Q682 86, 700 112 T736 112 T772 112 T808 112"
+            fill="none" stroke="#38bdf8" stroke-width="3" stroke-linecap="round" />
+      <path class="wl-wave-anim-slow" d="M664 136 Q682 154, 700 136 T736 136 T772 136 T808 136"
+            fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round" />
+
+      <!-- 決策結果框 -->
+      <rect x="818" y="68" width="102" height="136" rx="10" fill="#ffffff" stroke="#cbd5e1" />
+      <text x="869" y="94" text-anchor="middle" class="wl-mini-k">Dynamometer</text>
+      <text x="869" y="114" text-anchor="middle" class="wl-mini-off">NONE</text>
+      <line x1="832" y1="128" x2="906" y2="128" stroke="#e2e8f0" />
+      <text x="869" y="150" text-anchor="middle" class="wl-mini-k">4 Tabs = 4 Steps</text>
+      <text id="wl-decision-label" x="869" y="178" text-anchor="middle" class="wl-mini-decide">Fixed Time</text>
+    </svg>
+
+    <!-- 對應英文與中文敘事的動態字幕 -->
+    <p id="wl-narration" class="wl-narration"></p>
+  </div>
+
+  <div aria-hidden="true"></div>
+</section>
+
+<!-- 儀表板主體 -->
+<div id="wl-app" class="wl-app">
+  <!-- Header: brand · guided questions Q1–Q4 (+ all views) · global controls · language -->
+  <header class="hdr" id="bar">
+    <div class="brand"><small class="mono" data-i18n="subbrand">刀具磨耗分析</small><b class="brand-name">WearLens</b></div>
+    <nav class="tabs" aria-label="Guided questions">
+      <button class="tab" data-step="1"><small class="mono">Q1</small><b data-i18n="q1"></b></button>
+      <button class="tab" data-step="2"><small class="mono">Q2</small><b data-i18n="q2"></b></button>
+      <button class="tab" data-step="3"><small class="mono">Q3</small><b data-i18n="q3"></b></button>
+      <button class="tab" data-step="4"><small class="mono">Q4</small><b data-i18n="q4"></b></button>
+      <button class="tab tab-all" data-step="all"><small class="mono">ALL</small><b data-i18n="qall"></b></button>
+    </nav>
+    <section class="status" id="controls" aria-label="Global controls">
+      <label><span class="k mono" data-i18n="feature"></span><select id="ctl-feature"></select></label>
+      <label data-i18n-title="normTitle"><span class="k mono" data-i18n="norm"></span>
+        <select id="ctl-norm">
+          <option value="early" data-i18n="normEarly"></option>
+          <option value="vbref" data-i18n="normVbref"></option>
+          <option value="z" data-i18n="normZ"></option>
+          <option value="raw" data-i18n="normRaw"></option>
+        </select><span id="norm-badge" class="badge">production</span></label>
+      <label><span class="k mono" data-i18n="vbLimit"></span><input type="range" id="ctl-thr" min="60" max="150" step="5" value="140"><output id="out-thr">140 µm</output></label>
+      <label class="chk"><span class="k mono" data-i18n="dyn"></span><input type="checkbox" id="ctl-dyn" checked></label>
+    </section>
+    <div class="lang" role="group" aria-label="Language"><button data-lang="zh">中</button><button data-lang="en">EN</button></div>
+  </header>
+
+  <!-- Question bar -->
+  <section class="qbar">
+    <span class="qnum mono" id="q-num">Q1</span>
+    <h2 id="q-title"></h2>
+    <button class="info" aria-expanded="false" aria-controls="about-info" aria-label="About">ⓘ</button>
+    <div class="info-body" id="about-info" hidden data-i18n="about"></div>
+    <p id="q-note" class="q-note"></p>
+    <div class="legend" id="legend" aria-label="Machine color legend"></div>
+    <button id="ctl-reset" class="ghost" data-i18n="reset"></button>
+  </section>
+
+  <!-- Main layout -->
+  <main class="layout" id="layout">
+    <aside class="thumbs" id="thumbs" aria-label="Other views">
+      <div class="col-h mono" data-i18n="thumbs"></div>
+      <div id="thumb-list"></div>
+      <p class="hint" data-i18n="thumbsHint"></p>
+    </aside>
+    <div class="mainc" id="mainc"></div>
+    <aside class="score" id="score">
+      <div class="slot" id="slot-v2">
+        <section class="view" id="v2"><h3><span data-i18n="v2t"></span> <button class="info" aria-expanded="false" aria-controls="v2-info" aria-label="About V2">ⓘ</button> <span class="tag" data-i18n="analysis"></span></h3>
+          <div class="hint info-body" id="v2-info" hidden data-i18n="i2"></div>
+          <div id="v2-score"></div>
+          <div class="ctl"><span data-i18n="rule"></span> <span id="v2-mode" class="seg-inline"><button data-mode="fleet" class="on" data-i18n="mFleet"></button><button data-mode="machine" data-i18n="mMachine"></button><button data-mode="machineLoo" data-i18n="mLoo"></button><button data-mode="signal" data-i18n="mSignal"></button></span></div>
+          <p hidden id="v2-fixed-hint"></p>
+          <div class="ctl" id="v2-signal-ctl" hidden><span data-i18n="sig1"></span>
+            <input type="number" id="v2-persist" min="1" max="120" step="1" value="1" style="width:4em"> <span data-i18n="sig2"></span>
+            <label><input type="radio" name="cal" value="other" checked> <span data-i18n="calOther"></span></label>
+            <label><input type="radio" name="cal" value="loo"> <span data-i18n="calLoo"></span></label>
+            <label><input type="radio" name="cal" value="insample"> <span data-i18n="calIn"></span></label>
+            <label><input type="radio" name="cal" value="manual"> <span data-i18n="calManual"></span> <input type="number" id="v2-level" step="0.01" value="1.25" style="width:5em"></label></div>
+          <div class="plot"></div><p class="summary" id="v2-summary"></p></section>
+      </div>
+      <div class="concl" id="concl"><small class="mono"><span data-i18n="conclLabel"></span> · <span id="concl-q"></span></small><b id="concl-title"></b><p id="concl-body"></p></div>
+    </aside>
+  </main>
+
+  <!-- view slots -->
+  <div id="pool">
+    <div class="slot" id="slot-v1" data-view="v1"><div class="slot-h mono"><span>V1 · <span data-i18n="v1s"></span></span><span class="open" data-i18n="open"></span></div>
+      <section class="view" id="v1"><h3><span data-i18n="v1t"></span> <button class="info" aria-expanded="false" aria-controls="v1-info" aria-label="About V1">ⓘ</button></h3>
+        <p class="hint info-body" id="v1-info" hidden data-i18n="i1"></p>
+        <div class="plot"></div></section></div>
+
+    <div class="slot" id="slot-v3" data-view="v3"><div class="slot-h mono"><span>V3 · <span data-i18n="v3s"></span></span><span class="open" data-i18n="open"></span></div>
+      <section class="view" id="v3"><h3><span data-i18n="v3t"></span> <button class="info" aria-expanded="false" aria-controls="v3-info" aria-label="About V3">ⓘ</button> <span class="tag" data-i18n="analysis"></span></h3>
+        <p class="hint info-body" id="v3-info" hidden data-i18n="i3"></p>
+        <div class="ctl"><span data-i18n="sortBy"></span> <span id="v3-sort" class="seg-inline"><button data-sort="min" class="on" data-i18n="sortMin"></button><button data-sort="pooled" data-i18n="sortPooled"></button></span></div>
+        <div class="plot"></div></section></div>
+
+    <div class="slot" id="slot-v4" data-view="v4"><div class="slot-h mono"><span>V4 · <span data-i18n="v4s"></span></span><span class="open" data-i18n="open"></span></div>
+      <section class="view" id="v4"><h3><span data-i18n="v4t"></span> <button class="info" aria-expanded="false" aria-controls="v4-info" aria-label="About V4">ⓘ</button></h3>
+        <p class="hint info-body" id="v4-info" hidden data-i18n="i4"></p>
+        <div class="ctl"><label><input type="checkbox" id="v4-lines" checked> <span data-i18n="trend"></span></label></div>
+        <div class="plot"></div></section></div>
+
+    <div class="slot" id="slot-v5" data-view="v5"><div class="slot-h mono"><span>V5 · <span data-i18n="v5s"></span></span><span class="open" data-i18n="open"></span></div>
+      <section class="view" id="v5"><h3><span data-i18n="v5t"></span> <select id="v5-tool"></select> <button class="info" aria-expanded="false" aria-controls="v5-info" aria-label="About V5">ⓘ</button> <span class="tag" data-i18n="analysis"></span></h3>
+        <p class="hint info-body" id="v5-info" hidden data-i18n="i5"></p>
+        <div class="ctl"><label><span data-i18n="jump"></span> <input type="range" id="ctl-jump" min="2" max="30" step="1" value="5"> <output id="out-jump">5 %</output></label>
+          <label><span data-i18n="rise"></span> <input type="range" id="ctl-rise" min="5" max="60" step="1" value="20"> <output id="out-rise">20 %</output></label>
+          <b id="v5-count"></b></div>
+        <div class="plot"></div></section></div>
+
+    <div class="slot" id="slot-v6" data-view="v6"><div class="slot-h mono"><span>V6 · <span data-i18n="v6s"></span></span><span class="open" data-i18n="open"></span></div>
+      <section class="view" id="v6"><h3><span data-i18n="v6t"></span> <button class="info" aria-expanded="false" aria-controls="v6-info" aria-label="About V6">ⓘ</button></h3>
+        <p class="hint info-body" id="v6-info" hidden data-i18n="i6"></p>
+        <p class="hint" id="v6-head"></p>
+        <div class="plot"></div></section></div>
+  </div>
+
+  <footer class="foot">
+    <details><summary data-i18n="limits"></summary>
+      <p id="limitations"></p>
+      <p>Data: Denkena, Klemme &amp; Stiehl (2023), <i>Data in Brief</i> 50:109574 · Mendeley Data doi:10.17632/zpxs87bjt8 (CC BY 4.0). Built with D3.js v7.9.0.</p>
+    </details>
+  </footer>
+</div>
+
+<div id="tooltip" role="tooltip" hidden></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
