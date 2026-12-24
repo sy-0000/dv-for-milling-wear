@@ -1,81 +1,101 @@
-// V6 · Details of the selected run: envelopes of machine signals (+ dynamometer reference), pinned comparison run,
-// and a 20 ms raw force snippet from the nearest representative run of the same tool.
-import { tr } from "./i18n.js";
-import { state, set, INK2, GRAY, BAND } from "./state.js";
+// V6 · Details of the selected run next to the pinned comparison run: wear and torque in a small table, envelopes of the
+// machine signals, and (folded) the force gauge: envelope + 20 ms of raw force from the nearest representative run.
+import { T } from "./i18n.js";
+import { state, set, STEEL, SUB } from "./state.js";
 
-let ctx, root;
-const M = { t: 18, r: 10, b: 26, l: 48 }, PH = 72; // each panel: 14 px title row above a PH-14-4 px plot
+let ctx, root, force, token = 0;
+const M = { t: 24, r: 8, b: 48, l: 40 }, PH = 92, GAP = 40; // plot height, gap between two plots (title of the lower one)
 
-export function init(c) { ctx = c; root = d3.select("#v6 .plot"); render(); }
+export function init(c) {
+  ctx = c;
+  root = d3.select("#v6 .plot");
+  force = d3.select("#v6-force");
+  d3.select("#v6-pin").on("click", () => set({ pinIdx: state.runIdx }));
+  d3.select("#v6-unpin").on("click", () => set({ pinIdx: null }));
+  d3.select("#v6-gauge").on("click", () => set({ gauge: !state.gauge }));
+}
 
 export function update(keys) {
-  if (!keys || ["runIdx", "pinIdx", "showDyn", "tool"].some((k) => keys.has(k))) render();
+  if (!keys || ["runIdx", "pinIdx", "showDyn", "tool", "gauge"].some((k) => keys.has(k))) render();
 }
 
 async function render() {
-  root.selectAll("*").remove();
-  const head = d3.select("#v6-head");
-  if (state.runIdx == null) { head.html(tr("Click a run in V4 or V5 to see its signals.", "在 V4 或 V5 點一個 run 以查看訊號。")); return; }
+  const my = ++token;
+  const r = state.runIdx == null ? null : ctx.runs[state.runIdx];
+  const pin = r && state.pinIdx != null && state.pinIdx !== state.runIdx ? ctx.runs[state.pinIdx] : null;
+  d3.select("#v6-title").text(!r ? T("noRunTitle") : pin ? title(r, pin) : T("runTitle", `E${r.tool}`, r.run));
+  d3.select("#v6-desc").text(!r ? T("noRun") : !pin ? T("runPos", r.x_pass) : unexplained(r, pin) ? T("cmpDesc", r.x_pass, r.run)
+    : r.x_pass === pin.x_pass ? T("cmpPos", r.x_pass) : T("cmpPosDiff", r.run, r.x_pass, pin.run, pin.x_pass));
+  table(r, pin);
+  d3.select("#v6-pin").attr("hidden", r && state.pinIdx !== state.runIdx ? null : true);
+  d3.select("#v6-unpin").attr("hidden", r && state.pinIdx != null ? null : true);
+  d3.select("#v6-gauge").attr("hidden", r && state.showDyn ? null : true).attr("aria-expanded", String(state.gauge)).text(T(state.gauge ? "gaugeHide" : "gaugeShow"));
+  const open = r && state.showDyn && state.gauge;
+  force.attr("hidden", open ? null : true);
+  if (!r) return void root.selectAll("*").remove();
   await ctx.envelopes();
-  const r = ctx.runs[state.runIdx], mach = ctx.meta.machines[r.machine];
-  const pin = state.pinIdx != null && state.pinIdx !== state.runIdx ? ctx.runs[state.pinIdx] : null;
-  const badges = [`<span class="badge">${tr("VB interpolated unless at a measurement", "VB 除量測點外為內插")}</span>`];
-  if (r.machine === 2) badges.push(`<span class="badge warn">${tr("M2: spindle/axis may be aliased", "M2：主軸／進給訊號可能混疊")}</span>`);
-  if (ctx.meta.tool_notes[r.tool]) badges.push(`<span class="badge warn">${ctx.meta.tool_notes[r.tool]}</span>`);
-  head.html(`<b>E${r.tool} · M${r.machine} · run ${r.run}</b> — ${tr("layer", "層")} ${r.layer}, x = ${r.x_pass} mm, C = ${r.C_min.toFixed(1)} min, `
-    + `VB = ${r.VB_um} µm ${badges.join("")} `
-    + `<button id="v6-pin" class="ghost small">${state.pinIdx === state.runIdx ? tr("unpin", "取消釘選") : tr("pin as comparison", "釘選比較")}</button>`
-    + (pin ? ` <span class="muted">${tr("gray = pinned run", "灰色 = 釘選的 run")} ${pin.run} (E${pin.tool}, VB ${pin.VB_um} µm)</span>` : ""));
-  d3.select("#v6-pin").on("click", () => set({ pinIdx: state.pinIdx === state.runIdx ? null : state.runIdx }));
+  if (my !== token) return; // a newer render started while loading
+  envelopes(root, r, pin, [{ ch: 1, label: T("pTorque") }, { ch: 2, label: T("pAxis", ctx.meta.machines[r.machine].axis_unit) }]);
+  if (open) { envelopes(force, r, pin, [{ ch: 0, label: T("pForce") }]); snippet(r); }
+}
 
-  const panels = [
-    { ch: 1, label: "|spindle torque| [Nm]", src: "machine" },
-    { ch: 2, label: `|feed axis Y| [${mach.axis_unit}]`, src: "machine" },
-  ];
-  if (state.showDyn) panels.push({ ch: 0, label: tr("|Fxy| RMS [N] — reference", "|Fxy| RMS [N] — 參考"), src: "dynamometer" });
-  const W = root.node().clientWidth, iw = W - M.l - M.r;
-  const tEnd = Math.max(r.t_end, pin ? pin.t_end : 0);
-  const x = d3.scaleLinear().domain([0, tEnd]).range([0, iw]);
-  const svg = root.append("svg").attr("width", W).attr("height", panels.length * PH + M.t + M.b + 8)
-    .attr("role", "img").attr("aria-label", "Signal envelopes of the selected run");
+/** The compared run is more worn but needs less torque, at the same position of the same tool: not explained by wear. */
+const unexplained = (r, pin) => r.tool === pin.tool && r.x_pass === pin.x_pass && pin.VB_um > r.VB_um && pin.Tsp_mean < r.Tsp_mean;
+function title(r, pin) {
+  if (unexplained(r, pin)) return T("cmpTitle");
+  const id = (d) => (r.tool === pin.tool ? d.run : `${d.run} (E${d.tool})`);
+  return T("cmpTitleOther", id(r), id(pin));
+}
+
+function table(r, pin) {
+  const cols = r ? [{ d: r, c: ctx.color(r.machine) }, ...(pin ? [{ d: pin, c: STEEL }] : [])] : [];
+  const head = ({ d, c }) => `<th scope="col"><i class="key" style="background:${c}"></i>${pin && pin.tool !== r.tool ? T("runColTool", `E${d.tool}`, d.run) : T("runCol", d.run)}</th>`;
+  const row = (name, v) => `<tr><th scope="row">${name}</th>${cols.map(({ d }) => `<td>${v(d)}</td>`).join("")}</tr>`;
+  d3.select("#v6-table").html(!r ? "" : `<table class="ct"><thead><tr><td></td>${cols.map(head).join("")}</tr></thead><tbody>${row(T("rowVB"), (d) => d.VB_um)}${row(T("rowTorque"), (d) => d.Tsp_mean.toFixed(2))}</tbody></table>`);
+}
+
+/** Stacked signal envelopes; current run in its machine colour, compared run in gray below it. */
+function envelopes(box, r, pin, panels) {
+  box.selectAll("*").remove();
+  const W = box.node().clientWidth, iw = W - M.l - M.r;
+  const x = d3.scaleLinear().domain([0, Math.max(r.t_end, pin ? pin.t_end : 0)]).range([0, iw]);
+  const svg = box.append("svg").attr("width", W).attr("height", M.t + panels.length * PH + (panels.length - 1) * GAP + M.b).attr("role", "img").attr("aria-label", T("ariaRun"));
   panels.forEach((p, k) => {
-    const g = svg.append("g").attr("transform", `translate(${M.l},${M.t + k * PH})`), ih = PH - 18;
-    const series = [{ run: r, v: ctx.envelope(r.i, p.ch), col: p.src === "machine" ? ctx.color(r.machine) : INK2 }];
-    if (pin) series.unshift({ run: pin, v: ctx.envelope(pin.i, p.ch), col: "#c9c8c3" });
-    const y = d3.scaleLinear().domain([0, d3.max(series, (s) => d3.max(s.v)) * 1.05]).range([ih, 0]);
-    // background recedes: detected cut = very faint band, feature window = two thin edge lines (data lines stay dominant)
-    g.append("rect").attr("x", x(r.t_on)).attr("width", x(r.t_off) - x(r.t_on)).attr("height", ih).attr("fill", BAND);
-    for (const tw of [r.t_on + 0.15, r.t_off - 0.15]) g.append("line").attr("x1", x(tw)).attr("x2", x(tw)).attr("y1", 0).attr("y2", ih)
-      .attr("stroke", "#d6d5d0").attr("stroke-dasharray", "2 2");
-    g.append("g").attr("class", "axis").call(d3.axisLeft(y).ticks(3).tickSize(3));
-    series.forEach((s) => {
-      const nb = s.v.length, dt = s.run.t_end / nb;
-      g.append("path").datum(s.v).attr("fill", "none").attr("stroke", s.col).attr("stroke-width", 1.6)
-        .attr("d", d3.line().x((v, j) => x((j + 0.5) * dt)).y((v) => y(v)));
-    });
-    // panel title above the plot, not on top of the envelope (the curves reach the top of the y range)
-    g.append("text").attr("class", p.src === "machine" ? null : "lbl-2").attr("x", 0).attr("y", -4).text(p.label);
-    if (k === panels.length - 1) {
-      g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(6));
-      g.append("text").attr("class", "lbl-2").attr("x", iw).attr("y", ih + 24).attr("text-anchor", "end")
-        .text(tr("time within run [s]", "run 內時間 [s]"));
-    }
+    const g = svg.append("g").attr("transform", `translate(${M.l},${M.t + k * (PH + GAP)})`), v = ctx.envelope(r.i, p.ch), last = k === panels.length - 1;
+    const series = [{ run: r, v, col: ctx.color(r.machine) }];
+    if (pin) series.unshift({ run: pin, v: ctx.envelope(pin.i, p.ch), col: STEEL });
+    const y = d3.scaleLinear().domain([0, d3.max(series, (s) => d3.max(s.v)) * 1.05]).range([PH, 0]);
+    // detected cut = pale band, time window used for the value of the run = two thin edge lines
+    g.append("rect").attr("x", x(r.t_on)).attr("width", x(r.t_off) - x(r.t_on)).attr("height", PH).attr("fill", STEEL).attr("opacity", 0.12);
+    for (const tw of [r.t_on + 0.15, r.t_off - 0.15]) g.append("line").attr("x1", x(tw)).attr("x2", x(tw)).attr("y2", PH).attr("stroke", STEEL).attr("stroke-dasharray", "2 3");
+    g.append("g").attr("class", "axis").call(d3.axisLeft(y).ticks(3).tickSize(4).tickSizeOuter(0));
+    g.append("g").attr("class", "axis").attr("transform", `translate(0,${PH})`).call(d3.axisBottom(x).ticks(5).tickSize(4).tickSizeOuter(0).tickFormat(last ? undefined : ""));
+    series.forEach((s) => g.append("path").attr("fill", "none").attr("stroke", s.col).attr("stroke-width", 2)
+      .attr("d", d3.line().x((d, j) => x((j + 0.5) * (s.run.t_end / s.v.length))).y((d) => y(d))(s.v)));
+    g.append("text").attr("x", -M.l).attr("y", -10).text(p.label);
+    if (last) g.append("text").attr("class", "lbl").attr("x", iw).attr("y", PH + 40).attr("text-anchor", "end").text(T("runTime"));
+    g.append("rect").attr("width", iw).attr("height", PH).attr("fill", "transparent").on("mousemove", (ev) => {
+      const sec = x.invert(d3.pointer(ev)[0]);
+      ctx.tip.show(`<b>${p.label}</b>, ${T("atSec", sec.toFixed(2))}<br>` + series.slice().reverse().map((s) => {
+        const q = s.v[Math.floor((sec / s.run.t_end) * s.v.length)];
+        return `${T("runCol", s.run.run)}: ${q == null ? "–" : ctx.fmt(q)}`;
+      }).join("<br>") + `<br><span class="muted">${T("cutNote")}</span>`, ev);
+    }).on("mouseleave", () => ctx.tip.hide());
   });
+}
 
-  // 20 ms snippet (dynamometer reference)
-  if (!state.showDyn) return;
+/** 20 ms of raw force from the representative run of the same tool with the most similar wear. */
+function snippet(r) {
   const sn = ctx.snippets.filter((s) => s.tool === r.tool);
   if (!sn.length) return;
   const s = sn.reduce((a, b) => (Math.abs(b.VB_um - r.VB_um) < Math.abs(a.VB_um - r.VB_um) ? b : a));
-  const sh = 70, g = root.append("svg").attr("width", W).attr("height", sh + 30)
-    .append("g").attr("transform", `translate(${M.l},14)`);
-  const v = s.fx.map((fx, j) => Math.hypot(fx, s.fy[j]));
-  const xs = d3.scaleLinear().domain([0, (v.length / s.fs) * 1000]).range([0, iw]);
-  const ys = d3.scaleLinear().domain([0, d3.max(v) * 1.05]).range([sh, 0]);
-  g.append("text").attr("class", "lbl-2").attr("y", -4)
-    .text(tr(`|Fxy| [N] at 25 kHz, 20 ms of run ${s.run} (VB ${s.VB_um} µm) · peaks = cutting edges`, `|Fxy| [N]，25 kHz，run ${s.run} 的 20 ms（VB ${s.VB_um} µm）· 峰值 = 刀刃`));
-  g.append("g").attr("class", "axis").call(d3.axisLeft(ys).ticks(3).tickSize(3));
-  g.append("g").attr("class", "axis").attr("transform", `translate(0,${sh})`).call(d3.axisBottom(xs).ticks(5).tickFormat((d) => `${d} ms`));
-  g.append("path").datum(v).attr("fill", "none").attr("stroke", INK2).attr("stroke-width", 1.2)
-    .attr("d", d3.line().x((d, j) => xs((j / s.fs) * 1000)).y((d) => ys(d)));
+  const v = s.fx.map((fx, j) => Math.hypot(fx, s.fy[j])), W = force.node().clientWidth, iw = W - M.l - M.r;
+  const x = d3.scaleLinear().domain([0, (v.length / s.fs) * 1000]).range([0, iw]), y = d3.scaleLinear().domain([0, d3.max(v) * 1.05]).range([PH, 0]);
+  const g = force.append("svg").attr("width", W).attr("height", M.t + PH + M.b).attr("role", "img").attr("aria-label", T("pSnippet", s.run, s.VB_um))
+    .append("g").attr("transform", `translate(${M.l},${M.t})`);
+  g.append("text").attr("x", -M.l).attr("y", -10).text(T("pSnippet", s.run, s.VB_um));
+  g.append("g").attr("class", "axis").call(d3.axisLeft(y).ticks(3).tickSize(4).tickSizeOuter(0));
+  g.append("g").attr("class", "axis").attr("transform", `translate(0,${PH})`).call(d3.axisBottom(x).ticks(5).tickSize(4).tickSizeOuter(0));
+  g.append("text").attr("class", "lbl").attr("x", iw).attr("y", PH + 40).attr("text-anchor", "end").text(T("ms"));
+  g.append("path").attr("fill", "none").attr("stroke", SUB).attr("stroke-width", 1.4).attr("d", d3.line().x((d, j) => x((j / s.fs) * 1000)).y((d) => y(d))(v));
 }

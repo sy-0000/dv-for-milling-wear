@@ -1,89 +1,75 @@
-// V1 · Wear curves as 3×3 small multiples (rows = machines). Brush x to filter a contact-time range.
-import { tr } from "./i18n.js";
-import { state, set, ACCENT, GRAY, BAND } from "./state.js";
+// V1 · Wear curves as 3×3 small multiples (rows = machines), shared scales. Brush x to filter a cutting-time range.
+import { T } from "./i18n.js";
+import { state, set, ALARM, STEEL } from "./state.js";
 
-let ctx, root, cells = [], x, y;
-let H = 104; const M = { t: 16, r: 8, b: 18, l: 30 };
+let ctx, root, cells = [], x, y, GY = 26, drawnFor = 0;
+const M = { t: 17, r: 12, l: 34 }, GX = 18; // outer margins, gap between the columns // outer margins, gaps between the panels
 
-export function init(c) { ctx = c; root = d3.select("#v1 .plot"); render(); }
+export function init(c) { ctx = c; root = d3.select("#v1 .plot"); }
 
 export function update(keys) {
-  if (!keys || keys.has("vbThr")) return render();
+  if (!keys || keys.has("vbThr") || root.node().clientHeight !== drawnFor) return render();
   if (keys.has("cRange")) syncBrush();
-  if (keys.has("tool") || keys.has("brushed") || keys.has("runIdx")) highlight();
+  if (keys.has("tool")) highlight();
 }
 
 function render() {
   root.selectAll("*").remove();
   cells = [];
-  const W = root.node().clientWidth, cw = W / 3;
-  H = Math.round(Math.max(104, Math.min(170, cw * 0.6))); // taller panels when V1 is the main view
-  const iw = cw - M.l - M.r, ih = H - M.t - M.b;
+  d3.select("#v1-desc").text(T("wearDesc", state.vbThr));
+  const W = root.node().clientWidth, iw = (W - M.l - M.r - 2 * GX) / 3, free = root.node().clientHeight; // 0 = no fixed height: single-column layout
+  // axis title between the ticks 0 and 90 of the last panel; below them where that is too narrow
+  const probe = root.append("svg"), tw = probe.append("text").attr("class", "lbl").text(T("time")).node().getComputedTextLength();
+  probe.remove();
+  const inline = tw < iw - 20, B = inline ? 24 : 42;
+  GY = free && free < 240 ? 18 : 26; // gap between the rows (holds the tool name)
+  const ih = Math.max(28, Math.min(90, free ? Math.floor((free - M.t - B - 2 * GY) / 3) : 60));
   x = d3.scaleLinear().domain([0, 90]).range([0, iw]);
   y = d3.scaleLinear().domain([0, 165]).range([ih, 0]);
-  const svg = root.append("svg").attr("width", W).attr("height", H * 3 + 14)
-    .attr("role", "img").attr("aria-label", tr("Wear curves of end mills E1 to E9", "E1 到 E9 的磨耗曲線"));
+  const svg = root.append("svg").attr("width", W).attr("height", 3 * ih + 2 * GY + M.t + B)
+    .attr("role", "img").attr("aria-label", T("ariaWear"));
   ctx.tools.forEach((t, k) => {
-    const rs = ctx.runs.filter((r) => r.tool === t), m = rs[0].machine;
-    const g = svg.append("g").attr("transform", `translate(${(k % 3) * cw + M.l},${Math.floor(k / 3) * H + M.t})`);
-    g.append("g").attr("class", "grid").call(d3.axisLeft(y).tickValues([50, 100, 150]).tickSize(-iw).tickFormat(""));
-    g.append("g").attr("class", "axis").call(d3.axisLeft(y).tickValues([0, 50, 100, 150]).tickSize(3));
-    g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`)
-      .call(d3.axisBottom(x).tickValues([0, 30, 60, 90]).tickSize(3));
-    g.append("line").attr("x1", 0).attr("x2", iw).attr("y1", y(state.vbThr)).attr("y2", y(state.vbThr))
-      .attr("stroke", GRAY).attr("stroke-dasharray", "3 3").attr("stroke-width", 1);
+    const rs = ctx.runs.filter((r) => r.tool === t), m = rs[0].machine, col = k % 3, row = Math.floor(k / 3);
+    const g = svg.append("g").attr("transform", `translate(${M.l + col * (iw + GX)},${M.t + row * (ih + GY)})`);
+    g.append("path").attr("d", `M0,0 V${ih} H${iw}`).attr("fill", "none").attr("stroke", STEEL);
+    if (!col) g.append("g").attr("class", "axis").call(d3.axisLeft(y).tickValues([0, state.vbThr]).tickSize(4).tickSizeOuter(0));
+    if (row === 2) g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).tickValues([0, 90]).tickSize(4).tickSizeOuter(0));
+    g.append("line").attr("x2", iw).attr("y1", y(state.vbThr)).attr("y2", y(state.vbThr))
+      .attr("stroke", ALARM).attr("stroke-dasharray", "5 4").attr("stroke-width", 1.5);
     g.append("path").datum(rs).attr("fill", "none").attr("stroke", ctx.color(m)).attr("stroke-width", 2)
       .attr("d", d3.line().x((r) => x(r.C_min)).y((r) => y(r.VB_um)));
-    g.append("g").attr("class", "marks");
-    const title = g.append("text").attr("class", "ttl").attr("x", 4).attr("y", -4).attr("font-weight", 600).style("cursor", "pointer")
-      .text(`E${t} · M${m}`);
-    const note = ctx.meta.tool_notes[t];
-    if (t === 8) g.append("text").attr("class", "note halo").attr("x", iw - 2).attr("text-anchor", "end").attr("y", ih - 4).text(tr("no data before C = 3 min", "C = 3 min 之前無資料"));
-    if (note) title.append("title").text(note);
-    if (k === 0) g.append("text").attr("class", "lbl-2").attr("x", iw).attr("y", -4).attr("text-anchor", "end").text("VB [µm]");
-    if (k === 8) g.append("text").attr("class", "lbl-2").attr("x", iw).attr("y", ih + 30).attr("text-anchor", "end")
-      .text(tr("contact time C [min]", "累計切削時間 C [min]"));
+    const title = g.append("text").attr("class", "ttl").attr("x", 0).attr("y", -5).style("cursor", "pointer").text(`E${t} M${m}`).on("click", () => pick(t));
+    if (t === 8) { // no line at the left end: say why
+      const [a, b] = T("noDataBefore"), nt = g.append("text").attr("class", "lbl halo").attr("x", iw - 3).attr("y", ih - 6).attr("text-anchor", "end").text(`${a} ${b}`);
+      if (nt.node().getComputedTextLength() > iw - 14) {
+        nt.text(null).append("tspan").attr("x", iw - 3).attr("dy", -15).text(a);
+        nt.append("tspan").attr("x", iw - 3).attr("dy", 15).text(b);
+      }
+    }
+    if (k === 8) g.append("text").attr("class", "lbl").attr("x", inline ? iw / 2 : iw).attr("y", ih + (inline ? 16 : 36)).attr("text-anchor", inline ? "middle" : "end").text(T("time"));
     // brush + hover
     const brush = d3.brushX().extent([[0, 0], [iw, ih]])
       .on("end", (ev) => {
         if (!ev.sourceEvent) return;
-        if (!ev.selection) { if (state.cRange) set({ cRange: null }); else set({ tool: t }); return; }
+        if (!ev.selection) { if (state.cRange) set({ cRange: null }); else pick(t); return; }
         set({ cRange: ev.selection.map(x.invert) });
       });
     const bg = g.append("g").attr("class", "brush").call(brush);
     bg.select(".overlay")
       .on("mousemove.tip", (ev) => {
-        const cx = x.invert(d3.pointer(ev)[0]);
-        const r = rs[d3.bisector((d) => d.C_min).center(rs, cx)];
-        ctx.tip.show(`<b>E${t}</b> (M${m}) · run ${r.run}<br>C = ${r.C_min.toFixed(1)} min · VB = ${r.VB_um} µm<br>`
-          + `<span class="muted">${tr(`layer ${r.layer}; VB mostly interpolated between microscope measurements`, `第 ${r.layer} 層；VB 多為顯微鏡量測之間的內插`)}</span>`, ev);
+        const r = rs[d3.bisector((d) => d.C_min).center(rs, x.invert(d3.pointer(ev)[0]))];
+        ctx.tip.show(`<b>E${t}</b> (M${m}), run ${r.run}<br>${r.C_min.toFixed(1)} min, VB ${r.VB_um} µm<br><span class="muted">${T("tipLayerVB", r.layer)}</span>`, ev);
       })
       .on("mouseleave.tip", () => ctx.tip.hide());
-    title.on("click", () => set({ tool: t }));
-    cells.push({ t, g, bg, brush, rs, iw, ih });
+    cells.push({ t, title, bg, brush });
   });
+  drawnFor = root.node().clientHeight;
   syncBrush();
   highlight();
 }
 
+const pick = (t) => set({ tool: state.tool === t ? null : t });
 function syncBrush() {
   cells.forEach((c) => c.bg.call(c.brush.move, state.cRange ? state.cRange.map((v) => x(Math.min(90, v))) : null));
 }
-
-function highlight() {
-  cells.forEach((c) => {
-    // select the panel title by class: the first <text> is an empty grid tick (fix: underline never showed)
-    c.g.select(".ttl").attr("text-decoration", c.t === state.tool ? "underline" : null);
-    c.g.selectAll(".sel-frame").remove();
-    if (c.t === state.tool) c.g.insert("rect", ":first-child").attr("class", "sel-frame").attr("x", -2).attr("y", -2)
-      .attr("width", c.iw + 4).attr("height", c.ih + 4).attr("fill", BAND);
-    const marks = [];
-    if (state.brushed) c.rs.forEach((r) => state.brushed.has(r.i) && marks.push({ r, k: "b" }));
-    if (state.runIdx != null && ctx.runs[state.runIdx].tool === c.t) marks.push({ r: ctx.runs[state.runIdx], k: "s" });
-    c.g.select(".marks").selectAll("circle").data(marks).join("circle")
-      .attr("cx", (d) => x(d.r.C_min)).attr("cy", (d) => y(d.r.VB_um))
-      .attr("r", (d) => (d.k === "s" ? 4.5 : 2.2))
-      .attr("fill", (d) => (d.k === "s" ? "none" : ACCENT))
-      .attr("stroke", (d) => (d.k === "s" ? ACCENT : "none")).attr("stroke-width", 1.5);
-  });
-}
+function highlight() { cells.forEach((c) => c.title.attr("font-weight", c.t === state.tool ? 600 : 400)); }

@@ -1,214 +1,191 @@
-// V2 · Replacement rules vs the VB threshold.
-//  fixed time (one for all machines / one per machine): bar = contact time until VB >= threshold, dashed line = replacement time
-//  signal alarm: alarm time from the selected feature (trailing median >= level for `persist` runs); level calibrated
-//                on the other machines (out-of-machine test), on the own machine (in-sample) or set manually.
-import { tr } from "./i18n.js";
-import { state, set, ACCENT, INK, INK2, GRAY, BAND } from "./state.js";
+// V2 · Replacement rules vs the VB limit, in three panels that share one row model:
+//  bars  (step 1, main chart): tool life used / wasted under the selected rule; the change line can be dragged
+//  rules (step 1, table)     : mean error, late and missed tools of the four rules; a row selects the rule
+//  fire  (step 2)            : when the signal alarm fires compared with the limit
+//  fixed time: one for all machines / one per machine. signal alarm: trailing median >= level for `persist` runs.
+import { T } from "./i18n.js";
+import { state, set, INK, SUB, STEEL, ALARM } from "./state.js";
 import { lifeTable, fixTimes, fixedStats, alarmStats, signalAlarms } from "./analysis.js";
+import { move, motion } from "./motion.js";
+import { pressable } from "./text.js";
 
-let ctx, root;
-const M = { t: 18, r: 96, b: 34, l: 46 }, ROW = 17;
-const gap = () => (state.fix.mode === "fleet" ? 10 : 20);
+let ctx, dragging = false;
+const RULES = [
+  { key: "fleet", label: "ruleFleet", fix: "fleet" },
+  { key: "machineLoo", label: "ruleLoo", fix: "machineLoo" },
+  { key: "sig-other", label: "ruleOther", fix: "signal", cal: "other" },
+  { key: "sig-loo", label: "ruleSame", fix: "signal", cal: "loo" },
+];
+const MORE = [{ label: "ruleMachine", fix: "machine" }, { label: "ruleInsample", fix: "signal", cal: "insample" }, { label: "ruleManual", fix: "signal", cal: "manual" }];
+const isCurrent = (r) => r.fix === state.fix.mode && (r.fix !== "signal" || r.cal === state.alarm.cal);
+/** Name of the rule that is applied now. */
+export const ruleName = () => T([...RULES, ...MORE].find(isCurrent).label);
+const useRule = (r) => set(r.fix === "signal" ? { fix: { ...state.fix, mode: "signal" }, alarm: { ...state.alarm, cal: r.cal } } : { fix: { ...state.fix, mode: r.fix } });
 
-export function init(c) {
-  ctx = c;
-  root = d3.select("#v2 .plot");
-  d3.selectAll("#v2-mode button").on("click", function () { set({ fix: { ...state.fix, mode: this.dataset.mode } }); });
-  d3.selectAll("input[name=cal]").on("change", function () { set({ alarm: { ...state.alarm, cal: this.value } }); });
-  d3.select("#v2-level").on("change", function () { set({ alarm: { ...state.alarm, level: +this.value } }); });
-  d3.select("#v2-persist").on("change", function () { set({ alarm: { ...state.alarm, persist: Math.max(1, +this.value) } }); });
-  render();
-}
+export function init(c) { ctx = c; }
 
 export function update(keys) {
-  if (!keys || ["vbThr", "fix", "tool", "alarm", "feature", "norm"].some((k) => keys.has(k))) render();
+  if (keys && !["vbThr", "fix", "tool", "alarm", "feature", "norm"].some((k) => keys.has(k))) return;
+  if (keys?.size === 1 && keys.has("tool")) return void d3.selectAll("#v2 .rl, #fire .rl").attr("font-weight", (t) => (t === state.tool ? 600 : 400));
+  if (dragging) motion.on = false; // the line follows the pointer directly
+  if (d3.select("#v2").node().offsetParent) { renderBars(); renderRules(); } else renderFire();
 }
 
-function syncControls() {
-  d3.selectAll("#v2-mode button").classed("on", function () { return this.dataset.mode === state.fix.mode; });
-  const sig = state.fix.mode === "signal";
-  d3.select("#v2-signal-ctl").attr("hidden", sig ? null : true);
-  d3.select("#v2-fixed-hint").attr("hidden", sig ? true : null);
-  d3.selectAll("input[name=cal]").property("checked", function () { return this.value === state.alarm.cal; });
-  d3.select("#v2-level").property("value", state.alarm.level);
-  d3.select("#v2-persist").property("value", state.alarm.persist);
+/** One row per tool: C = time at the limit (or end of the data), tf = change time of the rule (null = no alarm). */
+function rowsOf() {
+  if (state.fix.mode === "signal") return ctx.alarms.map((d) => ({ tool: d.tool, machine: d.machine, reached: d.reached, C: d.reached ? d.Cthr : d.Cmax,
+    VBmax: ctx.meta.tool_max_vb[d.tool], tf: d.Calarm, vb: d.VBalarm, level: d.level }));
+  const life = lifeTable(ctx.runs, ctx.tools, state.vbThr), tf = fixTimes(life, state.fix.mode, state.fix);
+  return life.map((d) => ({ ...d, tf: tf(d.tool) }));
 }
 
-function frame() {
+/** Bar of one tool: pale = whole life to the limit, solid = used, hatched = used past the limit, triangle = alarm. */
+function bar(row, d, x, h, id) {
+  const c = ctx.color(d.machine), used = d.tf == null ? 0 : Math.min(d.tf, d.C);
+  move(row.append("rect").attr("height", h).attr("fill", c).attr("fill-opacity", 0.32), `${id}-life${d.tool}`, { width: x(d.C) });
+  move(row.append("rect").attr("height", h).attr("fill", c), `${id}-used${d.tool}`, { width: x(used) });
+  const over = d.reached && d.tf != null && d.tf > d.C + 0.05;
+  move(row.append("rect").attr("height", h).attr("fill", "url(#hatch)"), `${id}-over${d.tool}`, { x: x(d.C), width: over ? x(d.tf) - x(d.C) : 0 });
+  if (state.fix.mode === "signal" && d.tf != null) move(row.append("path").attr("d", "M-6,-5 H6 L0,5 Z").attr("fill", ALARM), `${id}-tri${d.tool}`, { transform: `translate(${x(d.tf)},-3)` });
+  return over;
+}
+function hatch(svg) {
+  svg.append("defs").append("pattern").attr("id", "hatch").attr("width", 6).attr("height", 6).attr("patternUnits", "userSpaceOnUse")
+    .attr("patternTransform", "rotate(45)").append("line").attr("y2", 6).attr("stroke", SUB).attr("stroke-width", 2.4);
+}
+function rowTip(sel, d, extra) {
+  pressable(sel, () => set({ tool: state.tool === d.tool ? null : d.tool }), `E${d.tool}, ${extra.replace(/<br>/g, ", ")}`)
+    .on("mousemove", (ev) => ctx.tip.show(`<b>E${d.tool}</b> (M${d.machine}, ${T("batch")} ${ctx.meta.machines[d.machine].batch})<br>`
+      + (d.reached ? T("tipReach", state.vbThr, d.C) : T("tipNever", state.vbThr, d.VBmax)) + `<br>${extra}`, ev))
+    .on("mouseleave", () => ctx.tip.hide());
+}
+
+// ---------- step 1, main chart ----------
+function renderBars() {
+  const root = d3.select("#v2 .plot"), rows = rowsOf(), signal = state.fix.mode === "signal";
+  // texts first: their height decides how much is left for the chart
+  d3.select("#v2-desc").text(T("barsDesc", signal, rows.some((d) => d.reached && d.tf != null && d.tf > d.C + 0.05)));
+  d3.select("#v2-summary").text("\u00a0");
   root.selectAll("*").remove();
-  const W = root.node().clientWidth, iw = W - M.l - M.r;
-  const rowY = (k) => k * ROW + Math.floor(k / 3) * gap();
-  const ih = rowY(8) + ROW;
+  // the row pitch follows the height of the panel (0 = no fixed height: single-column layout)
+  const M = { t: 36, r: 118, b: 48, l: 62 }, free = root.node().clientHeight;
+  const PITCH = free ? Math.max(28, Math.min(58, (free - M.t - M.b - 42) / 8.64)) : 56, H = Math.round(PITCH * 0.64);
+  const rowY = (k) => k * PITCH + Math.floor(k / 3) * 16;
+  const W = root.node().clientWidth, iw = W - M.l - M.r, ih = rowY(8) + H + 8;
   const x = d3.scaleLinear().domain([0, 90]).range([0, iw]);
-  const svg = root.append("svg").attr("width", W).attr("height", ih + M.t + M.b)
-    .attr("role", "img").attr("aria-label", "Replacement rules compared with the time each end mill reaches the VB threshold");
-  svg.append("defs").append("pattern").attr("id", "hatch").attr("width", 5).attr("height", 5).attr("patternUnits", "userSpaceOnUse")
-    .attr("patternTransform", "rotate(45)").append("line").attr("y2", 5).attr("stroke", INK2).attr("stroke-width", 1.4);
+  const svg = root.append("svg").attr("width", W).attr("height", ih + M.t + M.b).attr("role", "img").attr("aria-label", T("ariaBars"));
+  hatch(svg);
   const g = svg.append("g").attr("transform", `translate(${M.l},${M.t})`);
   g.append("g").attr("class", "grid").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(6).tickSize(-ih).tickFormat(""));
-  g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(6));
-  // axis title below the tick labels (fix: it used to overlap them); the bar legend is in the hint above
-  g.append("text").attr("class", "lbl-2").attr("x", iw).attr("y", ih + 31).attr("text-anchor", "end")
-    .text(tr("contact time C [min]", "累計切削時間 C [min]"));
-  return { g, x, rowY, ih };
-}
+  g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(6).tickSizeOuter(0));
+  g.append("text").attr("class", "lbl").attr("x", iw).attr("y", ih + 40).attr("text-anchor", "end").text(T("time"));
 
-function rowFrame(g, k, rowY, d) {
-  const row = g.append("g").attr("transform", `translate(0,${rowY(k)})`).style("cursor", "pointer").on("click", () => set({ tool: d.tool }));
-  row.append("text").attr("x", -6).attr("y", (ROW - 4) / 2 + 4).attr("text-anchor", "end")
-    .attr("font-weight", d.tool === state.tool ? 700 : 400).text(`E${d.tool} M${d.machine}`);
-  return row;
-}
-
-function render() {
-  syncControls();
-  renderScore();
-  if (state.fix.mode === "signal") return renderSignal();
-  const life = lifeTable(ctx.runs, ctx.tools, state.vbThr);
-  const tfOf = fixTimes(life, state.fix.mode, state.fix);
-  const { g, x, rowY, ih } = frame();
-  let unusedSum = 0, unusedN = 0, overrun = 0;
-  const errsF = [];
-  life.forEach((d, k) => {
-    const h = ROW - 4, c = ctx.color(d.machine), tf = tfOf(d.tool);
-    if (d.reached) errsF.push(tf - d.C);
-    const row = rowFrame(g, k, rowY, d);
-    row.append("rect").attr("width", x(d.C)).attr("height", h).attr("rx", 2).attr("fill", c).attr("opacity", 0.28);
-    row.append("rect").attr("width", x(Math.min(tf, d.C))).attr("height", h).attr("rx", 2).attr("fill", c);
+  let unusedSum = 0, unusedN = 0, early = 0, late = 0, missed = 0;
+  rows.forEach((d, k) => {
+    const row = g.append("g").attr("transform", `translate(0,${rowY(k)})`);
+    row.append("rect").attr("x", -M.l).attr("y", -8).attr("width", W).attr("height", PITCH).attr("fill", "transparent");
+    row.append("text").attr("x", -10).attr("y", H / 2 + 5).attr("text-anchor", "end").attr("class", "rl").datum(d.tool).attr("font-weight", d.tool === state.tool ? 600 : 400).text(`E${d.tool} M${d.machine}`);
+    const over = bar(row, d, x, H, "bars");
     let label;
-    if (!d.reached) {
-      row.append("rect").attr("x", x(d.C) - 1).attr("width", 2).attr("height", h).attr("fill", INK);
-      label = tr(`not reached (max VB ${d.VBmax} µm)`, `未達門檻（最大 VB ${d.VBmax} µm）`);
-    } else if (tf < d.C - 0.05) {
-      const pct = ((d.C - tf) / d.C) * 100;
-      unusedSum += pct; unusedN++;
-      label = tr(`unused ${pct.toFixed(0)} %`, `浪費 ${pct.toFixed(0)} %`);
-    } else if (tf <= d.C + 0.05) {
-      label = tr("replaced at threshold", "在門檻時更換"); unusedN++;
-    } else {
-      row.append("rect").attr("x", x(d.C)).attr("width", x(tf) - x(d.C)).attr("height", h).attr("fill", "url(#hatch)");
-      overrun++; unusedN++;
-      label = tr(`⚠ ${(tf - d.C).toFixed(1)} min overrun`, `⚠ 超過 ${(tf - d.C).toFixed(1)} min`);
+    if (d.tf == null) { label = d.reached ? T("noAlarm") : T("notReached", d.VBmax); if (d.reached) missed++; }
+    else if (!d.reached) label = T("notReached", d.VBmax);
+    else {
+      unusedN++;
+      if (over) { late++; label = T("overrun", d.tf - d.C); }
+      else if (d.tf < d.C - 0.05) { const p = ((d.C - d.tf) / d.C) * 100; unusedSum += p; early++; label = T("wasted", p); }
+      else label = T("atLimit");
     }
-    row.append("text").attr("x", x(Math.max(d.C, tf)) + 4).attr("y", h / 2 + 4).attr("class", "lbl-2").text(label);
-    row.on("mousemove", (ev) => ctx.tip.show(`<b>E${d.tool}</b> (M${d.machine}, ${tr("tool batch", "刀具批次")} ${ctx.meta.machines[d.machine].batch})<br>`
-      + (d.reached ? tr(`reaches VB ${state.vbThr} µm at C = ${d.C.toFixed(1)} min`, `在 C = ${d.C.toFixed(1)} min 達到 VB ${state.vbThr} µm`)
-        : tr(`never reaches ${state.vbThr} µm (max ${d.VBmax} µm)`, `未達 ${state.vbThr} µm（最大 ${d.VBmax} µm）`))
-      + `<br>${tr("replacement at", "換刀時間")} ${tf.toFixed(1)} min → ${label}`, ev)).on("mouseleave", () => ctx.tip.hide());
+    move(row.append("text").attr("class", "halo").attr("y", H / 2 + 5).attr("font-weight", d.tf == null && d.reached ? 600 : 400).text(label), `bars-lab${d.tool}`, { x: x(Math.max(d.C, d.tf ?? 0)) + 10 });
+    rowTip(row, d, d.tf == null ? T("noAlarm") : `${signal ? T("tipAlarm", d.tf, d.vb) : T("tipChange", d.tf)} · ${label}`);
   });
-  if (state.fix.mode === "machineLoo") { // one tick per end mill, not draggable
-    life.forEach((d, k) => g.append("line").attr("x1", x(tfOf(d.tool))).attr("x2", x(tfOf(d.tool)))
-      .attr("y1", rowY(k) - 3).attr("y2", rowY(k) + ROW - 1).attr("stroke", INK).attr("stroke-width", 2).attr("stroke-dasharray", "3 2"));
-  }
-  const groups = state.fix.mode === "machineLoo" ? [] : state.fix.mode === "fleet" ? [{ key: "fleet", y0: -6, y1: ih, t: tfOf(1) }]
-    : [1, 2, 3].map((m) => ({ key: m, y0: rowY((m - 1) * 3) - 8, y1: rowY((m - 1) * 3 + 2) + ROW, t: tfOf(ctx.meta.machines[m].tools[0]) }));
-  const drag = d3.drag().on("drag", (ev, d) => {
-    const t = Math.max(1, Math.min(90, x.invert(ev.x)));
-    const fix = structuredClone(state.fix);
-    if (d.key === "fleet") fix.fleet = t; else fix.m[d.key] = t;
-    set({ fix });
+
+  // change time: one line for all, one per machine, or (leave-one-out) one tick per tool; the first two can be dragged
+  const mode = state.fix.mode, end = (k) => rowY(k) + H + 6, tf = (t) => rows.find((d) => d.tool === t).tf;
+  const lines = signal ? [] : mode === "fleet" ? [{ key: "fleet", y0: -8, y1: ih, t: tf(1), text: true }]
+    : mode === "machine" ? [1, 2, 3].map((m) => ({ key: m, y0: rowY((m - 1) * 3) - 7, y1: end((m - 1) * 3 + 2), t: tf(ctx.meta.machines[m].tools[0]), text: true }))
+    : rows.map((d, k) => ({ key: `t${d.tool}`, y0: rowY(k) - 6, y1: end(k), t: d.tf }));
+  lines.forEach((d) => {
+    const l = move(g.append("g"), `change-${d.key}`, { transform: `translate(${x(d.t)},0)` });
+    l.append("line").attr("y1", d.y0).attr("y2", d.y1).attr("stroke", INK).attr("stroke-width", 2);
+    if (!d.text) return void l.attr("pointer-events", "none");
+    l.append("rect").attr("x", -8).attr("width", 16).attr("y", d.y0).attr("height", d.y1 - d.y0).attr("fill", "transparent");
+    l.append("text").attr("class", "halo").attr("y", d.y0 - 6).attr("text-anchor", "middle").attr("font-weight", 600).text(T("changeAt", d.t));
+    l.style("cursor", "ew-resize").call(d3.drag().on("start", () => (dragging = true)).on("end", () => (dragging = false)).on("drag", (ev) => {
+      // every set() redraws the chart, so the group the drag started in is gone: measure against the chart now on screen
+      const t = Math.max(1, Math.min(90, x.invert(d3.pointer(ev.sourceEvent, root.select("svg > g").node())[0])));
+      const fix = structuredClone(state.fix);
+      if (d.key === "fleet") fix.fleet = t; else fix.m[d.key] = t;
+      set({ fix });
+    }));
   });
-  const lines = g.selectAll(".fixline").data(groups).join("g").attr("class", "fixline").style("cursor", "ew-resize").call(drag);
-  lines.append("line").attr("x1", (d) => x(d.t)).attr("x2", (d) => x(d.t)).attr("y1", (d) => d.y0 - 6).attr("y2", (d) => d.y1)
-    .attr("stroke", INK).attr("stroke-width", 2).attr("stroke-dasharray", "5 3");
-  lines.append("rect").attr("x", (d) => x(d.t) - 6).attr("width", 12).attr("y", (d) => d.y0 - 6).attr("height", (d) => d.y1 - d.y0 + 6)
-    .attr("fill", "transparent");
-  lines.append("text").attr("class", "halo").attr("x", (d) => x(d.t) + 4).attr("y", (d) => d.y0 - 4).attr("font-weight", 600)
-    .text((d) => `${d.t.toFixed(1)} min`);
-  const mode = state.fix.mode === "fleet" ? tr("Fixed time for all machines", "全廠固定時間") : state.fix.mode === "machine"
-    ? tr("Fixed time per machine (in-sample)", "每台機台固定時間（樣本內）") : tr("Fixed time per machine, leave-one-out", "每台機台固定時間（留一法）");
-  const maeF = errsF.length ? d3.mean(errsF, Math.abs) : NaN;
-  const mf = Number.isFinite(maeF) ? maeF.toFixed(1) : "–", mu = unusedN ? (unusedSum / unusedN).toFixed(1) : "–";
-  d3.select("#v2-summary").html(tr(`<b>${mode}:</b> mean |error| ${mf} min · mean unused life ${mu} % · ${overrun} overrun(s), 0 missed`,
-    `<b>${mode}：</b>平均 |誤差| ${mf} min · 平均浪費壽命 ${mu} % · ${overrun} 次超過門檻、0 漏報`));
+  d3.select("#v2-summary").text(signal ? T("sumSignal", early, late, missed) : T("sumFixed", unusedN, unusedN ? unusedSum / unusedN : NaN, late));
 }
 
-function renderSignal() {
-  const A = ctx.alarms, info = ctx.meta.features[state.feature];
-  const { g, x, rowY } = frame();
-  let early = 0, late = 0, miss = 0, errs = [];
-  A.forEach((d, k) => {
-    const h = ROW - 4, c = ctx.color(d.machine);
-    const row = rowFrame(g, k, rowY, d);
-    const end = d.reached ? d.Cthr : d.Cmax;
-    row.append("rect").attr("width", x(end)).attr("height", h).attr("rx", 2).attr("fill", c).attr("opacity", 0.28);
-    let label;
-    if (!d.reached) label = tr(`threshold not reached (max VB ${ctx.meta.tool_max_vb[d.tool]} µm)`, `未達門檻（最大 VB ${ctx.meta.tool_max_vb[d.tool]} µm）`);
-    if (d.alarm) {
-      const used = Math.min(d.Calarm, end);
-      row.append("rect").attr("width", x(used)).attr("height", h).attr("rx", 2).attr("fill", c);
-      if (d.reached && d.Calarm > d.Cthr) row.append("rect").attr("x", x(d.Cthr)).attr("width", x(d.Calarm) - x(d.Cthr))
-        .attr("height", h).attr("fill", "url(#hatch)");
-      row.append("path").attr("d", d3.symbol(d3.symbolTriangle, 36)()).attr("transform", `translate(${x(d.Calarm)},${-1}) rotate(180)`)
-        .attr("fill", ACCENT);
-      if (d.reached) {
-        errs.push(d.err);
-        if (d.err < 0) { early++; label = tr(`${(-d.err).toFixed(1)} min early · VB ${d.VBalarm}`, `提早 ${(-d.err).toFixed(1)} min · VB ${d.VBalarm}`); }
-        else { late++; label = tr(`⚠ ${d.err.toFixed(1)} min late`, `⚠ 晚了 ${d.err.toFixed(1)} min`); }
-      }
-    } else if (d.reached) { miss++; label = tr("⚠ no alarm", "⚠ 未報警"); }
-    row.append("text").attr("x", x(Math.max(end, d.Calarm ?? 0)) + 4).attr("y", h / 2 + 4).attr("class", "lbl-2").text(label);
-    row.on("mousemove", (ev) => ctx.tip.show(`<b>E${d.tool}</b> (M${d.machine})<br>${tr("alarm level", "警示線")} ${ctx.fmt(d.level)} `
-      + `(${{ other: tr("other machines", "其他機台"), loo: tr("same machine, other end mills", "同機台其他刀"), insample: tr("same machine, in-sample", "同機台樣本內"), manual: tr("manual", "手動") }[state.alarm.cal]})<br>`
-      + (d.alarm ? tr(`alarm at C = ${d.Calarm.toFixed(1)} min, VB = ${d.VBalarm} µm`, `警示於 C = ${d.Calarm.toFixed(1)} min，VB = ${d.VBalarm} µm`) : tr("no alarm", "未報警"))
-      + (d.reached ? `<br>VB ≥ ${state.vbThr} µm ${tr("at", "於")} C = ${d.Cthr.toFixed(1)} min` : ""), ev)).on("mouseleave", () => ctx.tip.hide());
-  });
-  const mae = errs.length ? d3.mean(errs, Math.abs) : NaN;
-  const cal = state.alarm.cal === "other" ? tr("level from the other two machines", "警示線取自另外兩台機台")
-    : state.alarm.cal === "loo" ? tr("level from the other end mills of this machine", "警示線取自同機台其他刀")
-    : state.alarm.cal === "insample" ? tr("level from this machine incl. the tested end mill (in-sample)", "警示線取自同機台含受測刀（樣本內）")
-    : tr(`manual level ${state.alarm.level}`, `手動警示線 ${state.alarm.level}`);
-  const m = Number.isFinite(mae) ? mae.toFixed(1) : "–", p = state.alarm.persist;
-  d3.select("#v2-summary").html(tr(`<b>Signal alarm</b> on ${info.label} [${state.norm}], ${cal}, persistence ${p} run(s): `
-    + `mean |error| ${m} min · ${early} early · ${late} late · <b>${miss} missed</b>.`,
-    `<b>訊號警示</b>：${info.label} [${state.norm}]，${cal}，延續 ${p} 個 run：平均 |誤差| ${m} min · ${early} 早 · ${late} 晚 · <b>${miss} 漏報</b>。`)
-    + (ctx.meta.features[state.feature].source === "dynamometer" ? tr(" <b>Dynamometer features are not available in production.</b>", "<b>測力計特徵在產線上沒有。</b>") : ""));
-}
-
-// ---------- scoreboard: every rule under the same test, so the signal alarm is always compared with the baseline ----------
-const RULES = () => [
-  { key: "fleet", label: tr("Fixed · all machines", "固定 · 全廠"), sub: tr("status quo", "現況"), fix: "fleet" },
-  { key: "machineLoo", label: tr("Fixed · per machine", "固定 · 每台（留一）"), sub: tr("leave-one-out · baseline", "留一法 · 基準"), fix: "machineLoo" },
-  { key: "sig-other", label: tr("Signal · other machines", "訊號 · 其他機台"), sub: tr("level from 2 other machines", "警示線取自另外兩台"), fix: "signal", cal: "other" },
-  { key: "sig-loo", label: tr("Signal · same machine", "訊號 · 同機台（留一）"), sub: tr("leave-one-out", "留一法"), fix: "signal", cal: "loo" },
-];
-
-function renderScore() {
-  const box = d3.select("#v2-score");
-  box.selectAll("*").remove();
-  const life = lifeTable(ctx.runs, ctx.tools, state.vbThr), a = state.alarm;
-  const rows = RULES().map((r) => ({ ...r, ...(r.fix === "signal"
+// ---------- step 1, rule table: every rule under the same test ----------
+function renderRules() {
+  const root = d3.select("#rules .plot"), a = state.alarm, life = lifeTable(ctx.runs, ctx.tools, state.vbThr);
+  const rows = RULES.map((r) => ({ ...r, ...(r.fix === "signal"
     ? alarmStats(signalAlarms(ctx.runs, ctx.tools, ctx.trail, state.vbThr, r.cal, a.level, a.persist))
     : fixedStats(life, fixTimes(life, r.fix, state.fix))) }));
-  const cur = (r) => r.fix === state.fix.mode && (r.fix !== "signal" || r.cal === a.cal);
   const base = rows.find((r) => r.key === "machineLoo");
-  const info = ctx.meta.features[state.feature];
-  box.append("p").attr("class", "hint").html(tr(`Signal = <b>${info.label}</b> [${state.norm}] · persistence ${a.persist} · VB ≥ ${state.vbThr} µm`, `訊號 = <b>${info.label}</b> [${state.norm}] · 延續 ${a.persist} · VB ≥ ${state.vbThr} µm`));
-  const RH = 19, L = { l: 150, r: 150, t: 14, b: 26 };
-  const W = box.node().clientWidth, iw = Math.max(60, W - L.l - L.r), ih = rows.length * RH;
-  const x = d3.scaleLinear().domain([0, d3.max(rows, (r) => (Number.isFinite(r.mae) ? r.mae : 0)) || 1]).nice().range([0, iw]);
-  const svg = box.append("svg").attr("width", W).attr("height", ih + L.t + L.b)
-    .attr("role", "img").attr("aria-label", "Mean error of each replacement rule");
-  const g = svg.append("g").attr("transform", `translate(${L.l},${L.t})`);
-  g.append("g").attr("class", "grid").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(4).tickSize(-ih).tickFormat(""));
-  g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).ticks(4).tickSize(3));
-  g.append("text").attr("class", "lbl-2").attr("x", iw).attr("y", ih + 24).attr("text-anchor", "end").text(tr("mean |error| [min]", "平均 |誤差| [min]"));
-  const row = g.selectAll("g.srow").data(rows).join("g").attr("class", "srow").attr("transform", (r, k) => `translate(0,${k * RH})`)
-    .style("cursor", "pointer")
-    .on("click", (ev, r) => set(r.fix === "signal" ? { fix: { ...state.fix, mode: "signal" }, alarm: { ...state.alarm, cal: r.cal } }
-      : { fix: { ...state.fix, mode: r.fix } }));
-  row.append("rect").attr("x", -L.l).attr("width", W).attr("height", RH).attr("fill", (r) => (cur(r) ? BAND : "transparent"));
-  row.append("text").attr("x", -6).attr("y", RH / 2 + 4).attr("text-anchor", "end").attr("font-weight", (r) => (cur(r) ? 700 : 400))
-    .text((r) => r.label).append("title").text((r) => r.sub);
-  // length encodes the error: bars start at 0 (neutral gray, colour stays reserved for machines)
-  row.append("rect").attr("y", 4).attr("height", RH - 8).attr("rx", 2)
-    .attr("width", (r) => (Number.isFinite(r.mae) ? x(r.mae) : 0)).attr("fill", (r) => (cur(r) ? INK : "#c9c8c3"));
-  row.append("text").attr("class", "lbl-2").attr("x", (r) => (Number.isFinite(r.mae) ? x(r.mae) : 0) + 4).attr("y", RH / 2 + 4)
-    .html((r) => `${Number.isFinite(r.mae) ? r.mae.toFixed(1) : "–"} min · ${r.late} ${tr("late", "晚")}`
-      + (r.missed ? ` · <tspan font-weight="700" >${r.missed} ${tr("missed", "漏報")}</tspan>` : ""));
-  if (Number.isFinite(base.mae)) {
-    g.append("line").attr("x1", x(base.mae)).attr("x2", x(base.mae)).attr("y1", -2).attr("y2", ih)
-      .attr("stroke", INK).attr("stroke-dasharray", "2 2").attr("pointer-events", "none");
-    g.append("text").attr("class", "lbl-2").attr("x", x(base.mae)).attr("y", -4).attr("text-anchor", "middle").text(tr("baseline", "基準"));
+  d3.select("#rules-desc").text(base.mae <= d3.min(rows, (r) => r.mae) ? T("rulesDesc", base.late) : T("rulesDescBase"));
+  if (root.select("table").empty()) {
+    const t = root.append("table").attr("class", "rt");
+    t.append("thead").append("tr").selectAll("th").data(["colRule", "colErr", "colLate", "colMissed"]).join("th").attr("scope", "col").attr("class", (d, k) => (k > 1 ? "num" : null));
+    t.append("tbody");
+    root.append("button").attr("class", "more").on("click", () => useRule(MORE[0]));
   }
+  root.selectAll("th").text((d) => T(d));
+  root.select(".more").attr("aria-pressed", isCurrent(MORE[0])).text(T("ruleMachine"));
+  const tr = root.select("tbody").selectAll("tr").data(rows).join((e) => {
+    const n = e.append("tr").on("click", (ev, r) => useRule(r));
+    n.append("td").append("button");
+    n.append("td").attr("class", "bar").append("svg").attr("height", 44);
+    n.append("td").attr("class", "num"); n.append("td").attr("class", "num");
+    return n;
+  }).classed("on", isCurrent);
+  tr.select("button").attr("aria-pressed", isCurrent).text((r) => T(r.label));
+  tr.select("td:nth-child(3)").text((r) => r.late).classed("some", (r) => r.late > 0);
+  tr.select("td:nth-child(4)").text((r) => r.missed).classed("some", (r) => r.missed > 0);
+  // length encodes the error: bars start at 0
+  const W = root.select("td.bar").node().clientWidth, x = d3.scaleLinear().domain([0, d3.max(rows, (r) => (Number.isFinite(r.mae) ? r.mae : 0)) || 1]).nice().range([0, W - 42]);
+  const RH = parseFloat(getComputedStyle(tr.select("button").node()).minHeight), mid = RH / 2; // row height is set in the style sheet
+  tr.each(function (r) {
+    const svg = d3.select(this).select("svg").attr("width", W).attr("height", RH), w = Number.isFinite(r.mae) ? x(r.mae) : 0;
+    svg.selectAll("*").remove();
+    move(svg.append("rect").attr("y", mid - 9).attr("height", 18).attr("fill", isCurrent(r) ? INK : STEEL), `rule-${r.key}`, { width: w });
+    svg.append("line").attr("x1", x(base.mae)).attr("x2", x(base.mae)).attr("y2", RH).attr("stroke", INK).attr("stroke-width", 1.5).attr("stroke-dasharray", "2 3");
+    move(svg.append("text").attr("class", "halo").attr("y", mid + 5).attr("font-weight", isCurrent(r) ? 600 : 400).text(Number.isFinite(r.mae) ? r.mae.toFixed(1) : "–"), `rule-t-${r.key}`, { x: w + 7 });
+  });
+}
+
+// ---------- step 2: when the alarm fires ----------
+function renderFire() {
+  const root = d3.select("#fire .plot"), rows = rowsOf();
+  const M = { t: 34, r: 104, b: 48, l: 30 }, H = 20, rowY = (k) => k * 42 + Math.floor(k / 3) * 12;
+  const W = root.node().clientWidth, iw = W - M.l - M.r, ih = rowY(8) + H + 14;
+  const x = d3.scaleLinear().domain([0, 90]).range([0, iw]);
+  root.selectAll("*").remove();
+  const svg = root.append("svg").attr("width", W).attr("height", ih + M.t + M.b).attr("role", "img").attr("aria-label", T("ariaFire"));
+  hatch(svg);
+  const g = svg.append("g").attr("transform", `translate(${M.l},${M.t})`);
+  const xE = iw + 64, xV = iw + M.r;
+  g.append("text").attr("class", "lbl").attr("x", xE).attr("y", -18).attr("text-anchor", "end").text(T("colEarly"));
+  g.append("text").attr("class", "lbl").attr("x", xV).attr("y", -18).attr("text-anchor", "end").text(T("colVB"));
+  g.append("g").attr("class", "axis").attr("transform", `translate(0,${ih})`).call(d3.axisBottom(x).tickValues([0, 30, 60, 90]).tickSizeOuter(0));
+  g.append("text").attr("class", "lbl").attr("x", -M.l).attr("y", ih + 40).text(T("time"));
+  let late = 0;
+  rows.forEach((d, k) => {
+    const row = g.append("g").attr("transform", `translate(0,${rowY(k)})`), num = (xx, t, w) => row.append("text").attr("x", xx).attr("y", H / 2 + 5).attr("text-anchor", "end").attr("font-weight", w).text(t);
+    row.append("rect").attr("x", -M.l).attr("y", -11).attr("width", W).attr("height", 42).attr("fill", "transparent");
+    row.append("text").attr("x", -M.l).attr("y", H / 2 + 5).attr("class", "rl").datum(d.tool).attr("font-weight", d.tool === state.tool ? 600 : 400).text(`E${d.tool}`);
+    if (bar(row, d, x, H, "fire")) late++;
+    if (d.tf == null) num(xV, d.reached ? T("noAlarm") : "–", 600);
+    else {
+      num(xE, !d.reached ? "–" : d.tf > d.C ? T("lateNum", d.tf - d.C) : (d.C - d.tf).toFixed(1), 400);
+      num(xV, d.vb, 400);
+    }
+    rowTip(row, d, (d.tf == null ? T("noAlarm") : T("tipAlarm", d.tf, d.vb)) + `<br>${T("alarmLine", ctx.fmt(d.level))}`);
+  });
+  d3.select("#fire-desc").text(T("fireDesc", late > 0));
 }

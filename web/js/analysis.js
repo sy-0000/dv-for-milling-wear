@@ -120,6 +120,50 @@ export function signalAlarms(runs, tools, trail, thr, cal, manualLevel, persist)
   });
 }
 
+/**
+ * Parameter sweep of the signal alarm with ONE manual level shared by all tools (alarm parameter map).
+ * Same rule as signalAlarms (first run whose trailing median has stayed >= level for `persist` runs), but computed in a
+ * single pass per (tool, level): first[k] = first run at which the streak reaches k, so every persistence is read off
+ * directly. 40 levels × 30 persistences × 9 tools stays well under 10 ms.
+ * Returns one cell per (level, persistence): mean |error| over the tools that reach the VB limit and raise an alarm,
+ * plus late and missed counts (missed = reaches the limit but never alarms).
+ */
+export function alarmGrid(runs, tools, trail, thr, levels, persists) {
+  // one cell per (level, persistence): mean |error| over the tools that reach the VB limit, plus per-tool errors
+  const per = tools.map((t) => {
+    const rs = runs.filter((r) => r.tool === t);
+    const hit = rs.find((r) => r.VB_um >= thr);
+    return { rs, Cthr: hit ? hit.C_min : null };
+  });
+  const maxP = d3.max(persists), cells = [];
+  levels.forEach((level, li) => {
+    const first = per.map(({ rs }) => {
+      const fr = new Array(maxP + 1).fill(null);
+      let s = 0;
+      for (const r of rs) {
+        s = trail[r.i] >= level ? s + 1 : 0;
+        if (s <= maxP && fr[s] === null) fr[s] = r;
+      }
+      return fr;
+    });
+    persists.forEach((p, pi) => {
+      let sum = 0, n = 0, late = 0, missed = 0;
+      // err[k]: signed alarm error of tool k [min]; null = missed; undefined = tool never reaches the VB limit
+      const err = per.map((d, k) => {
+        if (d.Cthr === null) return undefined;
+        const a = first[k][p];
+        if (!a) { missed++; return null; }
+        const e = a.C_min - d.Cthr;
+        sum += Math.abs(e); n++;
+        if (e > 0) late++;
+        return e;
+      });
+      cells.push({ li, pi, level, persist: p, mae: n ? sum / n : NaN, late, missed, n, err });
+    });
+  });
+  return cells;
+}
+
 /** Contact time [min] at which each tool first reaches VB >= thr. */
 export function lifeTable(runs, tools, thr) {
   return tools.map((t) => {
@@ -218,4 +262,24 @@ export function alarmStats(alarms) {
 /** Layer flag rule shared by V5 and the conclusion box: jump (local peak) ≥ jumpThr % or in-layer rise ≥ riseThr %. */
 export function isFlagged(l, jumpThr, riseThr) {
   return (l.jumpPeak && Math.abs(l.jump) >= jumpThr) || Math.abs(l.rise) >= riseThr;
+}
+
+/** Leave-one-machine-out choice of a shared alarm cell: for each machine, pick the cell with the smallest mean |error|
+ *  and no missed alarm on the OTHER machines' tools, then score that cell on the held-out machine's tools only.
+ *  This is the honest counterpart of "best cell on the map" (which is chosen and scored on the same tools). */
+export function alarmGridLomo(cells, toolMachine) {
+  const machines = [...new Set(toolMachine)].sort();
+  const folds = machines.map((m) => {
+    const train = toolMachine.map((tm) => tm !== m), test = toolMachine.map((tm) => tm === m);
+    let pick = null, pickMae = Infinity;
+    for (const c of cells) {
+      let sum = 0, n = 0, miss = 0;
+      c.err.forEach((e, k) => { if (!train[k] || e === undefined) return; if (e === null) miss++; else { sum += Math.abs(e); n++; } });
+      if (!miss && n && sum / n < pickMae) { pickMae = sum / n; pick = c; }
+    }
+    const errs = pick ? pick.err.filter((e, k) => test[k] && e !== undefined) : [];
+    return { machine: m, cell: pick, trainMae: pickMae, errs };
+  });
+  const all = folds.flatMap((f) => f.errs), hit = all.filter((e) => e !== null);
+  return { folds, mae: hit.length ? d3.mean(hit, Math.abs) : NaN, missed: all.length - hit.length, n: all.length };
 }
